@@ -1,0 +1,40 @@
+AFRICOEUR - version Supabase + Vercel (test)
+
+1. SUPABASE (projet neuf de preference)
+ a. SQL Editor > New query : coller tout schema.sql > Run.
+ b. Storage > New bucket : nom  photos  , NE PAS cocher "Public".
+ c. Noter : l'URL du projet (https://xxxx.supabase.co), la cle secrete
+    (Settings > API Keys : "secret" ou "service_role"), et la chaine de
+    connexion (bouton Connect > "Transaction pooler", port 6543), en
+    remplacant [YOUR-PASSWORD] par le mot de passe de la base.
+
+2. GITHUB
+ Nouveau depot PRIVE africoeur > "uploading an existing file".
+ Dezipper, puis glisser TOUS les fichiers ET le dossier templates > Commit.
+ app.py doit etre a la racine du depot.
+
+3. VERCEL
+ Add New > Project > importer africoeur.
+ Avant Deploy, ajouter ces Environment Variables :
+   DATABASE_URL          chaine de connexion (etape 1c)
+   SUPABASE_URL          URL du projet
+   SUPABASE_SECRET_KEY   cle secrete
+   SECRET_KEY            au moins 40 caracteres au hasard
+   ADMIN_PHONE           votre numero (ex. 0700000000)
+   ADMIN_PASSWORD        12 caracteres au moins
+ Puis Deploy.
+
+4. PREMIERE CONNEXION
+ Ouvrir votre adresse .vercel.app > Se connecter avec ADMIN_PHONE et
+ ADMIN_PASSWORD. Apres cela, vous pouvez supprimer ADMIN_PASSWORD de Vercel.
+
+5. TEST (depuis un autre telephone ou navigation privee)
+ Inscription > dans Admin "Envoyer le code par WhatsApp" > code saisi >
+ photo + selfie > vous validez. Creer un homme et une femme pour tester
+ match et messages.
+
+SECURITE : ne partagez jamais la cle secrete ni les mots de passe, ne les
+mettez pas dans GitHub.
+AVANT OUVERTURE AU PUBLIC : Vercel Pro (usage commercial), conditions
+d'utilisation, demarches ARTCI, relecture de securite.
+NON INCLUS : paiement en ligne, envoi automatique WhatsApp/e-mail.
