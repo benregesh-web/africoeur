@@ -1,0 +1,3 @@
+{% extends "base.html" %}{% block c %}<div class="narrow">
+<h1>Vos matchs</h1>{% for u in people %}<a class="btn" href="/messages/{{u.id}}">{{u.name}}, {{u.birth|age}} ans</a>{% else %}<p>Pas encore de match.</p>{% endfor %}
+</div>{% endblock %}

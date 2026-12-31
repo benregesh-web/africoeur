@@ -1,0 +1,3 @@
+{% extends "base.html" %}{% block c %}<div class="narrow">
+<h1>Se connecter</h1><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Numéro<input name="phone" type="tel" required></label><label>Mot de passe<input name="password" type="password" required></label><button>Connexion</button></form><a href="/code-oublie">Code oublié ?</a>
+</div>{% endblock %}

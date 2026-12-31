@@ -1,0 +1,4 @@
+{% extends "base.html" %}{% block c %}<div class="narrow">
+<h1>{{u.name}}</h1>{% if locked %}<p class="card">La messagerie est réservée aux abonnés. Contactez l’administrateur.</p>{% else %}{% for m in msgs %}<p class="card"><b>{{'Vous' if m.a==g.user.id else u.name}}</b><br>{{m.body}}</p>{% endfor %}<form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input name="body" aria-label="Message" required><button>Envoyer</button></form>{% endif %}
+<details><summary>Signaler et bloquer</summary><form method="post" action="/signaler/{{u.id}}"><input type="hidden" name="csrf" value="{{session.csrf}}"><input name="reason" placeholder="Motif" required><button>Envoyer</button></form></details>
+</div>{% endblock %}
