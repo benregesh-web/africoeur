@@ -54,7 +54,8 @@ def ensure_admin():
 @app.before_request
 def load():
     session.setdefault('csrf', secrets.token_hex(16))
-    if request.method == 'POST' and not secrets.compare_digest(request.form.get('csrf', ''), session['csrf']):
+    token = request.form.get('csrf', '') or request.headers.get('X-CSRFToken', '')
+    if request.method == 'POST' and not secrets.compare_digest(token, session['csrf']):
         abort(400)
     g.user = one('SELECT * FROM users WHERE id=?', session.get('uid', 0))
     if g.user and (g.user['blocked'] or session.get('pw') != g.user['password'][-16:]):
@@ -268,6 +269,32 @@ def chat(uid):
         return redirect(url_for('chat', uid=uid))
     msgs = [] if locked else q('SELECT * FROM messages WHERE (a=? AND b=?) OR (a=? AND b=?) ORDER BY id', g.user['id'], uid, uid, g.user['id'])
     return render_template('chat.html', u=u, msgs=msgs, locked=locked)
+
+@app.get('/api/messages/<int:uid>')
+@member
+def recent_messages(uid):
+    other(uid)
+    if not matched(uid): abort(404)
+    if settings()['paid_messages'] == '1' and g.user['premium_until'] < time.time(): abort(403)
+    after = request.args.get('after', 0, type=int)
+    msgs = q('''SELECT id,a,b,body,at FROM messages
+        WHERE id>? AND ((a=? AND b=?) OR (a=? AND b=?)) ORDER BY id LIMIT 100''',
+        max(0, after), g.user['id'], uid, uid, g.user['id'])
+    return Response(json.dumps(msgs, ensure_ascii=False), mimetype='application/json',
+                    headers={'Cache-Control': 'no-store'})
+
+@app.post('/api/messages/<int:uid>')
+@member
+def send_message(uid):
+    u = other(uid)
+    if not matched(uid): abort(404)
+    if settings()['paid_messages'] == '1' and g.user['premium_until'] < time.time(): abort(403)
+    body = (request.get_json(silent=True) or {}).get('body', '').strip()[:1000]
+    if not body: return {'error': 'Écris un message avant de l’envoyer.'}, 400
+    msg = one('INSERT INTO messages(a,b,body,at) VALUES(?,?,?,?) RETURNING id,a,b,body,at',
+              g.user['id'], uid, body, int(time.time()))
+    return Response(json.dumps(msg, ensure_ascii=False), mimetype='application/json',
+                    headers={'Cache-Control': 'no-store'})
 
 @app.post('/signaler/<int:uid>')
 @member

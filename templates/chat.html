@@ -1,4 +1,40 @@
-{% extends "base.html" %}{% block c %}<div class="narrow">
-<h1>{{u.name}}</h1>{% if locked %}<p class="card">La messagerie est réservée aux abonnés. Contactez l’administrateur.</p>{% else %}{% for m in msgs %}<p class="card"><b>{{'Vous' if m.a==g.user.id else u.name}}</b><br>{{m.body}}</p>{% endfor %}<form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><input name="body" aria-label="Message" required><button>Envoyer</button></form>{% endif %}
+{% extends "base.html" %}{% block c %}<div class="narrow" id="chat" data-user="{{u.id}}" data-csrf="{{session.csrf}}">
+<h1>{{u.name}}</h1>{% if locked %}<p class="card">La messagerie est réservée aux abonnés. Contactez l’administrateur.</p>{% else %}
+<div id="messages" aria-live="polite" aria-relevant="additions">
+{% for m in msgs %}<p class="card" data-message-id="{{m.id}}"><b>{{'Vous' if m.a==g.user.id else u.name}}</b><br>{{m.body}}</p>{% else %}<p class="muted" id="empty-chat">La conversation commence ici.</p>{% endfor %}
+</div>
+<form id="send-message" method="post" action="/messages/{{u.id}}"><input type="hidden" name="csrf" value="{{session.csrf}}"><label for="message-body">Votre message</label><input id="message-body" name="body" aria-label="Message" maxlength="1000" autocomplete="off" required><button id="send-button">Envoyer</button><p id="chat-status" class="muted" role="status"></p></form>
+<script>
+(()=>{
+  const root=document.getElementById('chat'), list=document.getElementById('messages'), form=document.getElementById('send-message'), field=document.getElementById('message-body'), button=document.getElementById('send-button'), status=document.getElementById('chat-status');
+  const peer=root.dataset.user, csrf=root.dataset.csrf;
+  let lastId=Math.max(0,...Array.from(list.querySelectorAll('[data-message-id]'),e=>Number(e.dataset.messageId)||0)), busy=false;
+  function addMessage(m){
+    if(list.querySelector(`[data-message-id="${m.id}"]`))return;
+    document.getElementById('empty-chat')?.remove();
+    const card=document.createElement('p'); card.className='card'; card.dataset.messageId=m.id;
+    const who=document.createElement('b'); who.textContent=Number(m.a)===Number({{g.user.id}})?'Vous':{{u.name|tojson}};
+    card.append(who,document.createElement('br'),document.createTextNode(m.body)); list.append(card);
+    lastId=Math.max(lastId,Number(m.id)||0); card.scrollIntoView({block:'nearest'});
+  }
+  async function receive(){
+    if(busy||document.hidden)return;
+    busy=true;
+    try{const r=await fetch(`/api/messages/${peer}?after=${lastId}`,{credentials:'same-origin',cache:'no-store'});if(r.status===401||r.redirected){location.reload();return}if(!r.ok)throw new Error();for(const m of await r.json())addMessage(m)}
+    catch(e){status.textContent='Connexion interrompue. Nouvelle tentative automatique…'}
+    finally{busy=false}
+  }
+  form.addEventListener('submit',async e=>{
+    e.preventDefault();const body=field.value.trim();if(!body)return;
+    button.disabled=true;status.textContent='Envoi…';
+    try{const r=await fetch(`/api/messages/${peer}`,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRFToken':csrf},body:JSON.stringify({body})});
+      if(!r.ok)throw new Error();addMessage(await r.json());field.value='';status.textContent='Envoyé';field.focus();
+    }catch(err){status.textContent='Message non envoyé. Vérifie ta connexion et réessaie.'}
+    finally{button.disabled=false}
+  });
+  receive();setInterval(receive,1200);
+})();
+</script>
+{% endif %}
 <details><summary>Signaler et bloquer</summary><form method="post" action="/signaler/{{u.id}}"><input type="hidden" name="csrf" value="{{session.csrf}}"><input name="reason" placeholder="Motif" required><button>Envoyer</button></form></details>
 </div>{% endblock %}
