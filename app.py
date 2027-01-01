@@ -151,7 +151,7 @@ def register():
         cur = run('''INSERT INTO bonsoir_users(phone,password,name,age,city,area,bio,is_admin,created_at,last_seen)
             VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING id,name,age,phone,city,area,bio,is_admin,blocked''',
             phone, generate_password_hash(password), name, age, form.get('city', '')[:60],
-            form.get('area', '')[:60], form.get('bio', '')[:500], int(phone == ADMIN_PHONE and bool(ADMIN_PHONE)), int(time.time()), int(time.time()))
+            form.get('area', '')[:60], form.get('bio', '')[:500], bool(phone == ADMIN_PHONE and ADMIN_PHONE), int(time.time()), int(time.time()))
         user = cur.fetchone()
     except psycopg.errors.UniqueViolation:
         return jsonify(error='Un compte existe déjà avec ce numéro.'), 409
