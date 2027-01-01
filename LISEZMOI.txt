@@ -1,7 +1,7 @@
-AFRICOEUR - version Supabase + Vercel
+AFRICOEUR - version Supabase + Vercel (test)
 
-1. SUPABASE
- a. SQL Editor > New query : coller tout schema.sql > Run. Le fichier ajoute les tables de photos, invitations et notifications et les colonnes de quartier et présence.
+1. SUPABASE (projet neuf de preference)
+ a. SQL Editor > New query : coller tout schema.sql > Run.
  b. Storage > New bucket : nom  photos  , NE PAS cocher "Public".
  c. Noter : l'URL du projet (https://xxxx.supabase.co), la cle secrete
     (Settings > API Keys : "secret" ou "service_role"), et la chaine de
@@ -19,9 +19,6 @@ AFRICOEUR - version Supabase + Vercel
    DATABASE_URL          chaine de connexion (etape 1c)
    SUPABASE_URL          URL du projet
    SUPABASE_SECRET_KEY   cle secrete
-   VAPID_PUBLIC_KEY      cle publique Web Push
-   VAPID_PRIVATE_KEY     cle privee Web Push
-   VAPID_SUBJECT         adresse mail de contact, ex. mailto:admin@africoeur.com
    SECRET_KEY            au moins 40 caracteres au hasard
    ADMIN_PHONE           votre numero (ex. 0700000000)
    ADMIN_PASSWORD        12 caracteres au moins
@@ -31,18 +28,13 @@ AFRICOEUR - version Supabase + Vercel
  Ouvrir votre adresse .vercel.app > Se connecter avec ADMIN_PHONE et
  ADMIN_PASSWORD. Apres cela, vous pouvez supprimer ADMIN_PASSWORD de Vercel.
 
-5. ALERTES ET ESSAI
- Pour les notifications push, generer une paire VAPID (par exemple avec `npx web-push generate-vapid-keys --json`) et renseigner les deux cles dans les variables Vercel. Garder la cle privee secrete. Les membres doivent activer les alertes dans le site. Sans ces cles, invitations et reponses restent dans la page Invitations, mais ne produisent pas d'alerte quand le site est ferme.
- Les invitations, profils et photos sont enregistres dans Supabase. La presence se met a jour pendant qu'un membre garde le site ouvert.
-
-6. TEST (depuis un autre telephone ou navigation privee)
+5. TEST (depuis un autre telephone ou navigation privee)
  Inscription > dans Admin "Envoyer le code par WhatsApp" > code saisi >
  photo + selfie > vous validez. Creer un homme et une femme pour tester
  match et messages.
 
 SECURITE : ne partagez jamais la cle secrete ni les mots de passe, ne les
 mettez pas dans GitHub.
-AVANT OUVERTURE AU PUBLIC : verifier les variables Vercel, les migrations,
-les autorisations Supabase et les conditions d'utilisation. Le panneau admin
-est reserve au compte admin verifie cote serveur.
-NON INCLUS : paiement en ligne, SMS automatique, envoi WhatsApp/e-mail.
+AVANT OUVERTURE AU PUBLIC : Vercel Pro (usage commercial), conditions
+d'utilisation, demarches ARTCI, relecture de securite.
+NON INCLUS : paiement en ligne, envoi automatique WhatsApp/e-mail.
