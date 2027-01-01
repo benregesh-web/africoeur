@@ -19,7 +19,17 @@ function escapeHTML(value) {
 async function api(path, options = {}) {
   const headers = new Headers(options.headers || {});
   if (options.body && !(options.body instanceof FormData)) headers.set('Content-Type', 'application/json');
-  if (options.method && options.method !== 'GET') headers.set('X-CSRFToken', csrf);
+  if (options.method && options.method !== 'GET') {
+    // Tabs on the same browser share one session cookie. If two tabs were
+    // opened before that cookie existed, their first CSRF tokens can differ.
+    // Refresh the token from the session cookie immediately before each write.
+    const sessionResponse = await fetch('/api/session', {credentials: 'same-origin'});
+    if (sessionResponse.ok) {
+      const sessionData = await sessionResponse.json();
+      csrf = sessionData.csrf || csrf;
+    }
+    headers.set('X-CSRFToken', csrf);
+  }
   const response = await fetch(path, {...options, headers, credentials: 'same-origin'});
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || 'Une erreur est survenue. Réessaie.');
