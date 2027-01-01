@@ -1,333 +1,325 @@
-import os, re, json, base64, secrets, time, datetime as dt, urllib.request
+import datetime as dt
+import json
+import os
+import re
+import secrets
+import time
+import urllib.request
 from functools import wraps
 from urllib.parse import quote
+
 import psycopg
+from flask import Flask, Response, abort, g, jsonify, request, send_from_directory, session
 from psycopg.rows import dict_row
-from flask import Flask, g, request, session, redirect, url_for, render_template, flash, abort, Response
-from werkzeug.security import generate_password_hash, check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 DATABASE_URL = os.environ['DATABASE_URL']
 SUPABASE_URL = os.environ['SUPABASE_URL'].rstrip('/')
 SUPABASE_KEY = os.environ['SUPABASE_SECRET_KEY']
+ADMIN_PHONE = re.sub(r'\D', '', os.environ.get('ADMIN_PHONE', ''))
 
-app = Flask(__name__)
-app.config.update(SECRET_KEY=os.environ['SECRET_KEY'], MAX_CONTENT_LENGTH=4*1024*1024,
-                  SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
-                  SESSION_COOKIE_SECURE=bool(os.environ.get('VERCEL')))
+app = Flask(__name__, static_folder='static/bonsoir', static_url_path='/bonsoir-assets')
+app.config.update(
+    SECRET_KEY=os.environ['SECRET_KEY'],
+    MAX_CONTENT_LENGTH=14 * 1024 * 1024,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Lax',
+    SESSION_COOKIE_SECURE=bool(os.environ.get('VERCEL')),
+)
 
-def storage(method, name, data=None, mime=None):
-    headers = {'apikey': SUPABASE_KEY}
-    if SUPABASE_KEY.startswith('eyJ'): headers['Authorization'] = 'Bearer ' + SUPABASE_KEY
-    if mime: headers['Content-Type'] = mime
-    req = urllib.request.Request(f'{SUPABASE_URL}/storage/v1/object/photos/{name}', data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=20) as r: return r.read()
 
 def db():
     if 'db' not in g:
         g.db = psycopg.connect(DATABASE_URL, autocommit=True, row_factory=dict_row, prepare_threshold=None)
     return g.db
 
+
 @app.teardown_appcontext
-def close(_):
-    if 'db' in g: g.db.close()
+def close_db(_):
+    if 'db' in g:
+        g.db.close()
 
-def q(sql, *a): return db().execute(sql.replace('?', '%s'), a).fetchall()
-def one(sql, *a): return db().execute(sql.replace('?', '%s'), a).fetchone()
-def run(sql, *a): return db().execute(sql.replace('?', '%s'), a)
-def settings(): return {r['k']: r['v'] for r in q('SELECT * FROM settings')}
-def age(birth):
-    b = dt.date.fromisoformat(birth); t = dt.date.today()
-    return t.year - b.year - ((t.month, t.day) < (b.month, b.day))
-def phone_clean(p): return re.sub(r'\D', '', p or '')
-app.jinja_env.filters['age'] = age
-PAYS = ['Côte d’Ivoire', 'Sénégal', 'Cameroun', 'Bénin', 'Ghana', 'Togo', 'Mali', 'Burkina Faso', 'Guinée', 'France', 'Autre']
-INTENTIONS = ['Relation sérieuse', 'Construire à deux', 'Une belle histoire']
-AGES = {'18-25': (18, 25), '26-35': (26, 35), '36-45': (36, 45), '46+': (46, 100)}
-app.jinja_env.globals.update(PAYS=PAYS, INTENTIONS=INTENTIONS, AGES=AGES)
 
-def ensure_admin():
-    phone = re.sub(r'\D', '', os.environ.get('ADMIN_PHONE', '')); pw = os.environ.get('ADMIN_PASSWORD', '')
-    if len(phone) >= 8 and len(pw) >= 12 and not one('SELECT 1 FROM users WHERE is_admin=1'):
-        run('''INSERT INTO users(phone,password,name,birth,sex,seeks,verified,approved,is_admin)
-            VALUES(?,?,'Admin','1990-01-01','H','F',1,1,1) ON CONFLICT DO NOTHING''', phone, generate_password_hash(pw))
+def q(sql, *args):
+    return db().execute(sql.replace('?', '%s'), args).fetchall()
+
+
+def one(sql, *args):
+    return db().execute(sql.replace('?', '%s'), args).fetchone()
+
+
+def run(sql, *args):
+    return db().execute(sql.replace('?', '%s'), args)
+
+
+def clean_phone(value):
+    return re.sub(r'\D', '', value or '')
+
+
+def member_required(fn):
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        if not g.member:
+            return jsonify(error='Connecte-toi pour continuer.'), 401
+        return fn(*args, **kwargs)
+    return wrapped
+
+
+def admin_required(fn):
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        if not g.member or not g.member['is_admin']:
+            abort(404)
+        return fn(*args, **kwargs)
+    return wrapped
+
 
 @app.before_request
-def load():
-    session.setdefault('csrf', secrets.token_hex(16))
-    token = request.form.get('csrf', '') or request.headers.get('X-CSRFToken', '')
-    if request.method == 'POST' and not secrets.compare_digest(token, session['csrf']):
-        abort(400)
-    g.user = one('SELECT * FROM users WHERE id=?', session.get('uid', 0))
-    if g.user and (g.user['blocked'] or session.get('pw') != g.user['password'][-16:]):
-        session.clear(); g.user = None; return redirect(url_for('login'))
+def load_member():
+    session.setdefault('csrf', secrets.token_hex(24))
+    g.member = None
+    uid = session.get('bonsoir_uid')
+    if uid:
+        g.member = one('SELECT id,name,age,phone,city,area,bio,is_admin,blocked FROM bonsoir_users WHERE id=?', uid)
+        if not g.member or g.member['blocked']:
+            session.clear()
+            g.member = None
+            session.setdefault('csrf', secrets.token_hex(24))
+    if request.method == 'POST' and request.path.startswith('/api/'):
+        token = request.headers.get('X-CSRFToken', '')
+        if not secrets.compare_digest(token, session['csrf']):
+            return jsonify(error='La page a expiré. Recharge-la et réessaie.'), 400
 
-def login_as(u):
-    session.clear(); session['uid'] = u['id']; session['pw'] = u['password'][-16:]
 
-def member(f):
-    @wraps(f)
-    def w(*a, **k):
-        if not g.user: return redirect(url_for('login'))
-        if not g.user['verified']: return redirect(url_for('verify'))
-        if not g.user['approved']: return redirect(url_for('profile'))
-        return f(*a, **k)
-    return w
+def public_member(row):
+    return {
+        'id': row['id'], 'name': row['name'], 'age': row['age'],
+        'city': row['city'] or '', 'area': row['area'] or '', 'bio': row['bio'] or '',
+        'online': int(row['last_seen'] or 0) > int(time.time()) - 120,
+        'photos': [f"/bonsoir-photo/{quote(p['object_name'], safe='/')}" for p in row.get('photos', [])],
+        'initial': (row['name'] or '?')[:1].upper(),
+    }
 
-def admin_only(f):
-    @wraps(f)
-    def w(*a, **k):
-        if not g.user or not g.user['is_admin']: abort(404)
-        return f(*a, **k)
-    return w
 
-def new_code(uid):
-    old = one('SELECT * FROM codes WHERE user_id=?', uid)
-    if old and old['expires'] > time.time() and old['tries'] < 5: return
-    run('''INSERT INTO codes VALUES(?,?,?,0) ON CONFLICT (user_id)
-        DO UPDATE SET code=excluded.code, expires=excluded.expires, tries=0''', uid, f'{secrets.randbelow(10**6):06d}', int(time.time()) + 86400)
+def profile_with_photos(uid):
+    row = one('SELECT id,name,age,city,area,bio,last_seen FROM bonsoir_users WHERE id=? AND blocked=0', uid)
+    if not row:
+        return None
+    row['photos'] = q('SELECT object_name FROM bonsoir_photos WHERE user_id=? ORDER BY sort_order,id', uid)
+    return public_member(row)
 
-def check_code(uid, code):
-    r = one('SELECT * FROM codes WHERE user_id=?', uid)
-    if not r or r['expires'] < time.time() or r['tries'] >= 5: return False
-    if not secrets.compare_digest(r['code'].encode(), code.strip().encode()):
-        run('UPDATE codes SET tries=tries+1 WHERE user_id=?', uid); return False
-    run('DELETE FROM codes WHERE user_id=?', uid); return True
 
-@app.route('/')
-def home(): return render_template('home.html')
+def storage(method, name, data=None, mime=None):
+    headers = {'apikey': SUPABASE_KEY}
+    if SUPABASE_KEY.startswith('eyJ'):
+        headers['Authorization'] = 'Bearer ' + SUPABASE_KEY
+    if mime:
+        headers['Content-Type'] = mime
+    url = f'{SUPABASE_URL}/storage/v1/object/photos/{quote(name, safe="/")}'
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=20) as result:
+        return result.read()
 
-@app.route('/inscription', methods=['GET', 'POST'])
+
+@app.get('/')
+def home():
+    return app.send_static_file('index.html')
+
+
+@app.get('/api/session')
+def get_session():
+    return jsonify(member=dict(g.member) if g.member else None, csrf=session['csrf'], vapidPublicKey=os.environ.get('VAPID_PUBLIC_KEY', ''))
+
+
+@app.post('/api/register')
 def register():
-    if request.method == 'POST':
-        f = request.form; phone = phone_clean(f.get('phone'))
-        try: years = age(f.get('birth', ''))
-        except ValueError: years = 0
-        err = None
-        if not 8 <= len(phone) <= 15: err = 'Numéro invalide.'
-        elif not f.get('name', '').strip(): err = 'Indiquez votre prénom.'
-        elif not 18 <= years <= 100 or not f.get('adult'): err = 'Le site est réservé aux 18 ans et plus.'
-        elif len(f.get('password', '')) < 8: err = 'Mot de passe : 8 caractères au moins.'
-        elif f.get('sex') not in ('F', 'H') or f.get('seeks') not in ('F', 'H'): err = 'Complétez le formulaire.'
-        elif one('SELECT 1 FROM users WHERE phone=?', phone): err = 'Ce numéro a déjà un compte.'
-        if err: flash(err)
-        else:
-            run('INSERT INTO users(phone,password,name,birth,sex,seeks) VALUES(?,?,?,?,?,?)', phone,
-                generate_password_hash(f['password']), f['name'].strip()[:30], f['birth'], f['sex'], f['seeks'])
-            u = one('SELECT * FROM users WHERE phone=?', phone); login_as(u); new_code(u['id'])
-            return redirect(url_for('verify'))
-    return render_template('register.html')
+    form = request.form
+    phone = clean_phone(form.get('phone'))
+    try:
+        age = int(form.get('age', '0'))
+    except ValueError:
+        age = 0
+    name = (form.get('name') or '').strip()[:30]
+    password = form.get('password') or ''
+    if not 8 <= len(phone) <= 15 or not name or not 18 <= age <= 110 or len(password) < 8 or form.get('adult') != 'yes':
+        return jsonify(error='Vérifie ton prénom, ton âge, ton numéro, ton mot de passe et la confirmation 18+.'), 400
+    files = [f for f in request.files.getlist('photos') if f and f.filename]
+    if len(files) > 6:
+        return jsonify(error='Tu peux ajouter jusqu’à 6 photos.'), 400
+    uploaded = []
+    try:
+        cur = run('''INSERT INTO bonsoir_users(phone,password,name,age,city,area,bio,is_admin,created_at,last_seen)
+            VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING id,name,age,phone,city,area,bio,is_admin,blocked''',
+            phone, generate_password_hash(password), name, age, form.get('city', '')[:60],
+            form.get('area', '')[:60], form.get('bio', '')[:500], int(phone == ADMIN_PHONE and bool(ADMIN_PHONE)), int(time.time()), int(time.time()))
+        user = cur.fetchone()
+    except psycopg.errors.UniqueViolation:
+        return jsonify(error='Un compte existe déjà avec ce numéro.'), 409
+    try:
+        for index, file in enumerate(files):
+            data = file.read()
+            if len(data) > 2 * 1024 * 1024:
+                raise ValueError('Chaque photo doit peser 2 Mo maximum.')
+            ext = 'jpg' if data.startswith(b'\xff\xd8\xff') else 'png' if data.startswith(b'\x89PNG\r\n\x1a\n') else None
+            if not ext:
+                raise ValueError('Utilise des images JPG ou PNG.')
+            object_name = f"bonsoir/{secrets.token_hex(12)}.{ext}"
+            storage('POST', object_name, data, 'image/jpeg' if ext == 'jpg' else 'image/png')
+            uploaded.append(object_name)
+            run('INSERT INTO bonsoir_photos(user_id,object_name,sort_order,created_at) VALUES(?,?,?,?)', user['id'], object_name, index, int(time.time()))
+    except Exception as exc:
+        run('DELETE FROM bonsoir_users WHERE id=?', user['id'])
+        for object_name in uploaded:
+            try:
+                storage('DELETE', object_name)
+            except Exception:
+                pass
+        if isinstance(exc, ValueError):
+            return jsonify(error=str(exc)), 400
+        app.logger.exception('Bonsoir photo upload failed')
+        return jsonify(error='Une photo n’a pas pu être enregistrée. Réessaie.'), 502
+    session['bonsoir_uid'] = user['id']
+    return jsonify(member=dict(user)), 201
 
-@app.route('/verification', methods=['GET', 'POST'])
-def verify():
-    if not g.user: return redirect(url_for('login'))
-    if g.user['verified']: return redirect(url_for('profile'))
-    if request.method == 'POST':
-        if check_code(g.user['id'], request.form.get('code', '')):
-            run('UPDATE users SET verified=1 WHERE id=?', g.user['id']); return redirect(url_for('profile'))
-        flash('Code incorrect ou expiré.')
-    new_code(g.user['id'])
-    return render_template('verify.html')
 
-@app.route('/connexion', methods=['GET', 'POST'])
+@app.post('/api/login')
 def login():
-    ensure_admin()
-    if request.method == 'POST':
-        phone = phone_clean(request.form.get('phone'))
-        n = one('SELECT COUNT(*) n FROM fails WHERE phone=? AND at>?', phone, int(time.time()) - 900)['n']
-        u = one('SELECT * FROM users WHERE phone=?', phone)
-        if n >= 5: flash('Trop d’essais. Réessayez dans 15 minutes.')
-        elif u and not u['blocked'] and check_password_hash(u['password'], request.form.get('password', '')):
-            login_as(u); return redirect(url_for('admin' if u['is_admin'] else 'discover'))
-        else:
-            run('INSERT INTO fails VALUES(?,?)', phone, int(time.time())); flash('Numéro ou mot de passe incorrect.')
-    return render_template('login.html')
+    data = request.get_json(silent=True) or {}
+    phone = clean_phone(data.get('phone'))
+    user = one('SELECT * FROM bonsoir_users WHERE phone=?', phone)
+    if not user or user['blocked'] or not check_password_hash(user['password'], data.get('password') or ''):
+        return jsonify(error='Numéro ou mot de passe incorrect.'), 401
+    session['bonsoir_uid'] = user['id']
+    run('UPDATE bonsoir_users SET last_seen=? WHERE id=?', int(time.time()), user['id'])
+    return jsonify(member={k: user[k] for k in ('id','name','age','phone','city','area','bio','is_admin','blocked')})
 
-@app.post('/deconnexion')
+
+@app.post('/api/logout')
 def logout():
-    session.clear(); return redirect(url_for('home'))
+    session.clear()
+    return jsonify(ok=True)
 
-@app.route('/code-oublie', methods=['GET', 'POST'])
-def forgot():
-    if request.method == 'POST':
-        f = request.form
-        u = one('SELECT * FROM users WHERE phone=? AND is_admin=0', phone_clean(f.get('phone')))
-        if f.get('action') == 'ask':
-            if u: new_code(u['id'])
-            flash('Si ce numéro a un compte, vous recevrez un code sur WhatsApp.')
-        elif len(f.get('password', '')) < 8: flash('Mot de passe : 8 caractères au moins.')
-        elif u and check_code(u['id'], f.get('code', '')):
-            run('UPDATE users SET password=?, verified=1 WHERE id=?', generate_password_hash(f['password']), u['id'])
-            flash('Mot de passe changé. Connectez-vous.'); return redirect(url_for('login'))
-        else: flash('Code incorrect ou expiré.')
-    return render_template('forgot.html')
 
-def save_image(field):
-    f = request.files.get(field)
-    if not f or not f.filename: return None
-    head = f.stream.read(12); f.stream.seek(0)
-    ext = 'jpg' if head[:3] == b'\xff\xd8\xff' else 'png' if head[:8] == b'\x89PNG\r\n\x1a\n' else None
-    if not ext: flash('Image JPG ou PNG uniquement.'); return None
-    name = f'{secrets.token_hex(12)}.{ext}'
-    storage('POST', name, f.read(), 'image/jpeg' if ext == 'jpg' else 'image/png'); return name
+@app.get('/api/profiles')
+@member_required
+def profiles():
+    people = q('''SELECT id,name,age,city,area,bio,last_seen FROM bonsoir_users
+        WHERE blocked=0 AND id<>? ORDER BY (last_seen>? ) DESC,id DESC LIMIT 72''',
+        g.member['id'], int(time.time()) - 120)
+    result = []
+    for person in people:
+        person['photos'] = q('SELECT object_name FROM bonsoir_photos WHERE user_id=? ORDER BY sort_order,id', person['id'])
+        result.append(public_member(person))
+    return jsonify(profiles=result)
 
-@app.route('/profil', methods=['GET', 'POST'])
-def profile():
-    if not g.user: return redirect(url_for('login'))
-    if not g.user['verified']: return redirect(url_for('verify'))
-    if request.method == 'POST':
-        photo, selfie = save_image('photo'), save_image('selfie')
-        f = request.form
-        run('UPDATE users SET commune=?, bio=?, country=?, intent=?, interests=? WHERE id=?', f.get('commune', '')[:40],
-            f.get('bio', '')[:500], f.get('country') if f.get('country') in PAYS else PAYS[0],
-            f.get('intent') if f.get('intent') in INTENTIONS else '', f.get('interests', '')[:120], g.user['id'])
-        if photo or selfie:  # toute nouvelle image repasse en validation
-            run('UPDATE users SET photo=?, selfie=?, approved=? WHERE id=?', photo or g.user['photo'],
-                selfie or g.user['selfie'], g.user['is_admin'], g.user['id'])
-        flash('Profil enregistré.'); return redirect(url_for('profile'))
-    return render_template('profile.html', s=settings())
 
-@app.route('/photo/<name>')
-def photo(name):
-    u = g.user
-    if not u: abort(404)
-    if not u['is_admin'] and name != u['photo'] and not (u['approved'] and one(
-            'SELECT 1 FROM users WHERE photo=? AND approved=1 AND blocked=0', name)): abort(404)
-    if not re.fullmatch(r'[0-9a-f]{24}\.(jpg|png)', name): abort(404)
-    return Response(storage('GET', name), mimetype='image/jpeg' if name.endswith('jpg') else 'image/png',
-                    headers={'Cache-Control': 'private, no-store'})
+@app.get('/api/profiles/<int:uid>')
+@member_required
+def profile(uid):
+    person = profile_with_photos(uid)
+    if not person:
+        return jsonify(error='Profil indisponible.'), 404
+    return jsonify(profile=person)
 
-VISIBLE = '''approved=1 AND blocked=0 AND is_admin=0 AND id NOT IN
- (SELECT b FROM blocks WHERE a=%(me)s UNION SELECT a FROM blocks WHERE b=%(me)s)'''
 
-def other(uid):
-    u = db().execute(f'SELECT * FROM users WHERE id=%(id)s AND {VISIBLE}', {'id': uid, 'me': g.user['id']}).fetchone()
-    if not u or uid == g.user['id'] or u['sex'] != g.user['seeks'] or u['seeks'] != g.user['sex']: abort(404)
-    return u
+@app.get('/bonsoir-photo/<path:object_name>')
+def photo(object_name):
+    if not re.fullmatch(r'bonsoir/[0-9a-f]{24}\.(jpg|png)', object_name):
+        abort(404)
+    try:
+        data = storage('GET', object_name)
+    except Exception:
+        abort(404)
+    return Response(data, mimetype='image/jpeg' if object_name.endswith('.jpg') else 'image/png', headers={'Cache-Control': 'private, max-age=300'})
 
-def matched(uid):
-    return one('SELECT 1 FROM likes x JOIN likes y ON x.a=y.b AND x.b=y.a WHERE x.a=? AND x.b=?', g.user['id'], uid)
 
-@app.route('/profils')
-@member
-def discover():
-    commune = request.args.get('commune', '').strip(); country = request.args.get('country', '')
-    tranche = request.args.get('age', '')
-    people = db().execute(f'''SELECT * FROM users WHERE {VISIBLE} AND sex=%(s)s AND seeks=%(mine)s AND id!=%(me)s
-        AND id NOT IN (SELECT b FROM likes WHERE a=%(me)s) AND (%(c)s::text='' OR commune ILIKE %(c)s::text)
-        AND (%(p)s::text='' OR country=%(p)s::text) ORDER BY premium_until>%(now)s DESC, id DESC''',
-        {'me': g.user['id'], 's': g.user['seeks'], 'mine': g.user['sex'], 'c': commune, 'p': country, 'now': int(time.time())}).fetchall()
-    if tranche in AGES:
-        lo, hi = AGES[tranche]; people = [u for u in people if lo <= age(u['birth']) <= hi]
-    return render_template('discover.html', people=people[:48], commune=commune, country=country, tranche=tranche)
-
-ICONS = {192: 'iVBORw0KGgoAAAANSUhEUgAAAMAAAADACAIAAADdvvtQAAAClklEQVR42u3cwU1rMRBA0ZcR/YQmQgu0GFqgCkpixwJBJByi8cycu/0SxvaJnx/6cLpezoe0WlgCASSABJAAkgASQAJIAEkACSABJIAkgASQABJAEkACSAAJIAEkASSABJAAkgASQAJIAEkACSABJIAkgASQABJAAkgCSAAJIAEkASSABJAAkgASQAJIAEkACSABJIAkgHRXTy1n9fr+8ds/vb08dx06pdP1cm6P5tE7mjg0QDn79197mTg0QPl07tnLxKFdorfT89evlji0E2j3Fb99HiQO7QSq8Xm98fUThwao0hL/OEri0ADVW9xvYyUODVDVZf0aMXFogNS8Gm9hpV90e7+UBT0m7hEmgBw/NafvBFJfQMOPnxKL4AQSQAJIALkATVwKJ5AAEkACSABJAAkgASSADv8fz1I4gQSQABJAnv0WwQmkYYCGH0L7T98JpO6Axh5CfjOVof5T9gjTDECjDqFCkw3LapqDHmHtDZWbYFhiUztm/qHxTr84VvdTERbdROa+xjcwVH0KYQM0/QeJdQ010O8n0fQAVHAz2jx5wwfatwpQpY1pdusPFwvfHkBe7AEaYKil7PCSTA9ANAPUd9t638nCR58egDbdwgnvg+EKIoB2NDREbXgVogcgT0yAumzttPtWOB7oAcg2A1Tf0EyX4apLD0DJuz75mRheuekByH0coIII6AEIBYCSDDEH0LoJegBal0EPQOs+6AFo3RA9AAmgpEPI8QPQuiF6AFo3RM/R8u9EywkkgASQBJAAEkACSAJIAAkgASQBJIAEkACSABJAAkgASQAJIAEkgASQBJAAEkACSAJIAAkgASQBJIAEkACSABJAAkgACSAJIAEkgASQBJAAEkACSAJIj+kTxxPCQru2BxMAAAAASUVORK5CYII=',
-         512: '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'}
-
-@app.route('/icone-<int:n>.png')
-def app_icon(n):
-    if n not in ICONS: abort(404)
-    return Response(base64.b64decode(ICONS[n]), mimetype='image/png')
-
-@app.route('/manifest.webmanifest')
-def manifest():
-    icons = [{'src': f'/icone-{n}.png', 'sizes': f'{n}x{n}', 'type': 'image/png', 'purpose': p} for n in ICONS for p in ('any', 'maskable')]
-    return Response(json.dumps({'name': 'AfriCœur', 'short_name': 'AfriCœur', 'start_url': '/', 'display': 'standalone',
-        'background_color': '#fffaf5', 'theme_color': '#a8452f', 'lang': 'fr', 'icons': icons}), mimetype='application/manifest+json')
-
-# aucune mise en cache : les donnees des membres ne restent pas sur le telephone
-@app.route('/sw.js')
-def service_worker():
-    js = """self.addEventListener('fetch',e=>{if(e.request.mode==='navigate')e.respondWith(fetch(e.request).catch(()=>new Response('Pas de connexion internet.',{headers:{'Content-Type':'text/plain; charset=utf-8'}})))})"""
-    return Response(js, mimetype='text/javascript')
-
-@app.route('/regles')
-def rules(): return render_template('rules.html')
-
-@app.post('/aimer/<int:uid>')
-@member
-def like(uid):
-    other(uid); run('INSERT INTO likes VALUES(?,?) ON CONFLICT DO NOTHING', g.user['id'], uid)
-    if matched(uid): flash('C’est un match !'); return redirect(url_for('chat', uid=uid))
-    return redirect(url_for('discover'))
-
-@app.route('/matchs')
-@member
-def matches():
-    people = db().execute(f'''SELECT * FROM users WHERE {VISIBLE} AND id IN
-        (SELECT x.b FROM likes x JOIN likes y ON x.a=y.b AND x.b=y.a WHERE x.a=%(me)s)''', {'me': g.user['id']}).fetchall()
-    return render_template('matches.html', people=people)
-
-@app.route('/messages/<int:uid>', methods=['GET', 'POST'])
-@member
-def chat(uid):
-    u = other(uid)
-    if not matched(uid): abort(404)
-    locked = settings()['paid_messages'] == '1' and g.user['premium_until'] < time.time()
-    if request.method == 'POST':
-        body = request.form.get('body', '').strip()[:1000]
-        if body and not locked: run('INSERT INTO messages(a,b,body,at) VALUES(?,?,?,?)', g.user['id'], uid, body, int(time.time()))
-        return redirect(url_for('chat', uid=uid))
-    msgs = [] if locked else q('SELECT * FROM messages WHERE (a=? AND b=?) OR (a=? AND b=?) ORDER BY id', g.user['id'], uid, uid, g.user['id'])
-    return render_template('chat.html', u=u, msgs=msgs, locked=locked)
-
-@app.get('/api/messages/<int:uid>')
-@member
-def recent_messages(uid):
-    other(uid)
-    if not matched(uid): abort(404)
-    if settings()['paid_messages'] == '1' and g.user['premium_until'] < time.time(): abort(403)
-    after = request.args.get('after', 0, type=int)
-    msgs = q('''SELECT id,a,b,body,at FROM messages
-        WHERE id>? AND ((a=? AND b=?) OR (a=? AND b=?)) ORDER BY id LIMIT 100''',
-        max(0, after), g.user['id'], uid, uid, g.user['id'])
-    return Response(json.dumps(msgs, ensure_ascii=False), mimetype='application/json',
-                    headers={'Cache-Control': 'no-store'})
-
-@app.post('/api/messages/<int:uid>')
-@member
-def send_message(uid):
-    u = other(uid)
-    if not matched(uid): abort(404)
-    if settings()['paid_messages'] == '1' and g.user['premium_until'] < time.time(): abort(403)
-    body = (request.get_json(silent=True) or {}).get('body', '').strip()[:1000]
-    if not body: return {'error': 'Écris un message avant de l’envoyer.'}, 400
-    msg = one('INSERT INTO messages(a,b,body,at) VALUES(?,?,?,?) RETURNING id,a,b,body,at',
-              g.user['id'], uid, body, int(time.time()))
-    return Response(json.dumps(msg, ensure_ascii=False), mimetype='application/json',
-                    headers={'Cache-Control': 'no-store'})
-
-@app.post('/signaler/<int:uid>')
-@member
-def report(uid):
-    other(uid)
-    run('INSERT INTO reports(a,b,reason,at) VALUES(?,?,?,?)', g.user['id'], uid, request.form.get('reason', '')[:300], int(time.time()))
-    run('INSERT INTO blocks VALUES(?,?) ON CONFLICT DO NOTHING', g.user['id'], uid)
-    flash('Profil signalé et bloqué.'); return redirect(url_for('discover'))
-
-@app.route('/admin', methods=['GET', 'POST'])
-@admin_only
-def admin():
-    if request.method == 'POST':
-        f = request.form; act = f.get('action'); uid = f.get('uid', type=int)
-        if act == 'prices':
-            for k in ('p1', 'p7', 'p30'):
-                if f.get(k, '').isdigit(): run('UPDATE settings SET v=? WHERE k=?', f[k], k)
-            run("UPDATE settings SET v=? WHERE k='paid_messages'", '1' if f.get('paid_messages') else '0')
-        elif act == 'approve': run("UPDATE users SET approved=1 WHERE id=? AND verified=1 AND photo<>'' AND selfie<>''", uid)
-        elif act == 'block': run('UPDATE users SET blocked=1-blocked WHERE id=? AND is_admin=0', uid)
-        elif act == 'code': new_code(uid)
-        elif act in ('d1', 'd7', 'd30'):
-            u = one('SELECT premium_until FROM users WHERE id=?', uid)
-            if u: run('UPDATE users SET premium_until=? WHERE id=?', max(u['premium_until'], int(time.time())) + int(act[1:]) * 86400, uid)
-        flash('Fait.'); return redirect(url_for('admin'))
+@app.post('/api/presence')
+@member_required
+def presence():
     now = int(time.time())
-    users = q('''SELECT u.*, c.code, (SELECT COUNT(*) FROM reports r WHERE r.b=u.id) n FROM users u
-        LEFT JOIN codes c ON c.user_id=u.id AND c.expires>? AND c.tries<5 WHERE is_admin=0
-        ORDER BY c.code IS NULL, approved, n DESC, id DESC''', now)
-    reports = q('SELECT r.*, u.name, u.phone FROM reports r JOIN users u ON u.id=r.b ORDER BY r.id DESC LIMIT 50')
-    def wa(u):
-        p = u['phone']
-        if len(p) == 10: p = '225' + p
-        return f'https://wa.me/{p}?text=' + quote(f"AfriCœur : votre code est {u['code']}. Ne le partagez avec personne.")
-    return render_template('admin.html', users=users, reports=reports, s=settings(), wa=wa, now=now)
+    run('UPDATE bonsoir_users SET last_seen=? WHERE id=?', now, g.member['id'])
+    return jsonify(ok=True, last_seen=now)
+
+
+@app.get('/api/invitations')
+@member_required
+def list_invitations():
+    rows = q('''SELECT i.*,s.name AS sender_name,r.name AS recipient_name
+        FROM bonsoir_invitations i JOIN bonsoir_users s ON s.id=i.sender_id
+        JOIN bonsoir_users r ON r.id=i.recipient_id
+        WHERE i.sender_id=? OR i.recipient_id=? ORDER BY i.created_at DESC LIMIT 100''', g.member['id'], g.member['id'])
+    return jsonify(invitations=[dict(id=r['id'],fromName=r['sender_name'],toName=r['recipient_name'],
+        date=r['meeting_date'].isoformat(),time=r['meeting_time'].strftime('%H:%M'),message=r['message'],status=r['status'],
+        incoming=r['recipient_id']==g.member['id']) for r in rows])
+
+
+@app.post('/api/invitations')
+@member_required
+def create_invitation():
+    data = request.get_json(silent=True) or {}
+    try:
+        meeting_date = dt.date.fromisoformat(data.get('date', ''))
+        meeting_time = dt.time.fromisoformat(data.get('time', ''))
+        meeting = dt.datetime.combine(meeting_date, meeting_time)
+        if meeting <= dt.datetime.now() or meeting > dt.datetime.now() + dt.timedelta(days=365):
+            raise ValueError
+    except ValueError:
+        return jsonify(error='Choisis une date et une heure futures, dans l’année à venir.'), 400
+    target = one('SELECT id FROM bonsoir_users WHERE id=? AND blocked=0', data.get('to_id'))
+    message = (data.get('message') or '').strip()
+    if not target or len(message) > 300:
+        return jsonify(error='Profil ou message invalide.'), 400
+    run('''INSERT INTO bonsoir_invitations(sender_id,recipient_id,meeting_date,meeting_time,message,created_at)
+        VALUES(?,?,?,?,?,?)''', g.member['id'], target['id'], meeting_date, meeting_time, message, int(time.time()))
+    return jsonify(ok=True), 201
+
+
+@app.post('/api/invitations/<int:iid>/answer')
+@member_required
+def answer_invitation(iid):
+    data = request.get_json(silent=True) or {}
+    answer = data.get('status')
+    if answer not in ('accepted', 'declined'):
+        return jsonify(error='Réponse invalide.'), 400
+    row = one('''UPDATE bonsoir_invitations SET status=?,responded_at=?
+        WHERE id=? AND recipient_id=? AND status='pending' RETURNING id''', answer, int(time.time()), iid, g.member['id'])
+    if not row:
+        return jsonify(error='Cette invitation n’est plus en attente.'), 409
+    return jsonify(ok=True)
+
+
+@app.get('/api/admin/members')
+@admin_required
+def admin_members():
+    rows = q('SELECT id,name,age,phone,city,area,blocked,created_at FROM bonsoir_users ORDER BY id DESC LIMIT 300')
+    return jsonify(members=[dict(r) for r in rows])
+
+
+@app.post('/api/admin/members/<int:uid>/block')
+@admin_required
+def admin_block(uid):
+    run('UPDATE bonsoir_users SET blocked=NOT blocked WHERE id=? AND is_admin=0', uid)
+    return jsonify(ok=True)
+
+
+@app.delete('/api/admin/members/<int:uid>')
+@admin_required
+def admin_delete(uid):
+    if uid == g.member['id']:
+        return jsonify(error='Tu ne peux pas supprimer ton propre compte admin.'), 400
+    photos = q('SELECT object_name FROM bonsoir_photos WHERE user_id=?', uid)
+    run('DELETE FROM bonsoir_users WHERE id=? AND is_admin=0', uid)
+    for item in photos:
+        try:
+            storage('DELETE', item['object_name'])
+        except Exception:
+            app.logger.warning('Bonsoir profile photo cleanup failed')
+    return jsonify(ok=True)
+
+
+@app.get('/sw.js')
+def service_worker():
+    js = """self.addEventListener('push',e=>{let d={};try{d=e.data?e.data.json():{}}catch(x){};e.waitUntil(self.registration.showNotification(d.title||'Bonsoir',{body:d.body||'Tu as une nouvelle notification.',data:{url:d.url||'/#profiles'}}))});
+self.addEventListener('notificationclick',e=>{e.notification.close();e.waitUntil(clients.openWindow(e.notification.data.url||'/#profiles'))});"""
+    return Response(js, mimetype='text/javascript', headers={'Service-Worker-Allowed': '/'})
 
